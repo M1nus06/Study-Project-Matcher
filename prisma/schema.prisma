@@ -1,0 +1,104 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum PostType {
+  PROJECT
+  STUDY
+}
+
+enum PostStatus {
+  OPEN
+  CLOSED
+}
+
+enum RequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ContactChannel {
+  LINE
+  DISCORD
+  INSTAGRAM
+  PHONE
+}
+
+model User {
+  id           String         @id @default(cuid())
+  clerkId      String?        @unique
+  email        String         @unique
+  name         String
+  faculty      String
+  major        String
+  year         Int
+  bio          String?
+  skills       String[]       @default([])
+  contactType  ContactChannel @default(LINE)
+  contactValue String
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  posts        Post[]
+  joinRequests JoinRequest[]
+  bookmarks    Bookmark[]
+
+  @@index([faculty, major])
+}
+
+model Post {
+  id             String     @id @default(cuid())
+  authorId       String
+  type           PostType
+  title          String
+  description    String
+  courseName     String?
+  requiredTags   String[]   @default([])
+  maxMembers     Int        @default(4)
+  currentMembers Int        @default(1)
+  scheduleNote   String?
+  locationOrMode String
+  status         PostStatus @default(OPEN)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  author       User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  joinRequests JoinRequest[]
+  bookmarks    Bookmark[]
+
+  @@index([type, status, createdAt])
+}
+
+model JoinRequest {
+  id        String        @id @default(cuid())
+  postId    String
+  userId    String
+  message   String
+  status    RequestStatus @default(PENDING)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([postId, status])
+  @@index([userId, status])
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+}
