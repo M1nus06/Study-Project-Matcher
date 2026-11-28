@@ -6,7 +6,9 @@ export default clerkMiddleware(async (auth, req) => {
   const isProtectedRoute = 
     path.startsWith('/dashboard') || 
     path.startsWith('/dashboard/notifications') || 
-    path.startsWith('/profile')
+    path.startsWith('/profile') ||
+    path.startsWith('/profile/create') ||
+    path.startsWith('/profile/edit')
 
   if (isProtectedRoute) {
     await auth.protect()
