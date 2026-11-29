@@ -1,12 +1,13 @@
 "use server";
 
+import { cache } from "react";
 import db from "@/lib/db";
 import {
   createPostSchema,
   profileSchema,
   VatlidateWithZod,
 } from "@/utils/schema";
-import { clerkClient, currentUser } from "@clerk/nextjs/server";
+import { auth, clerkClient, currentUser } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 import {
   RequestStatus,
@@ -16,25 +17,35 @@ import {
 } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 
-const getAuthUser = async () => {
-  const user = await currentUser();
+// ใช้ React cache() เพื่อไม่ให้ยิง DB ซ้ำหากถูกเรียกหลายครั้งใน 1 Request
+export const getCurrentDbUser = cache(async (clerkUserId: string) => {
+  return db.user.findUnique({
+    where: { clerkId: clerkUserId },
+    select: { id: true },
+  });
+});
 
-  if (!user) throw new Error("You must LogIn");
-  if (!user.privateMetadata.hasProfile) redirect("/profile/create");
-  return user;
+// เปลี่ยนจาก currentUser() เป็น auth() อ่านจาก JWT ทันที (0ms network overhead)
+const getAuthUser = async () => {
+  const { userId, sessionClaims } = await auth();
+
+  if (!userId) throw new Error("You must LogIn");
+
+  const claims = sessionClaims as { hasProfile?: boolean } | null;
+
+  // ถ้าใน JWT ยังไม่มี hasProfile ให้เช็กใน DB เผื่อกรณีเพิ่งสร้างโปรไฟล์ไม่เกิน 60 วินาที
+  if (!claims?.hasProfile) {
+    const dbUser = await getCurrentDbUser(userId);
+    if (!dbUser) redirect("/profile/create");
+  }
+
+  return { id: userId };
 };
 
 const renderError = (error: unknown): { message: string } => {
   return {
     message: error instanceof Error ? error.message : "An error!!!",
   };
-};
-
-export const getCurrentDbUser = async (clerkUserId: string) => {
-  return db.user.findUnique({
-    where: { clerkId: clerkUserId },
-    select: { id: true },
-  });
 };
 
 const matchesCaseInsensitive = (
@@ -51,7 +62,7 @@ const matchesCaseInsensitive = (
   return false;
 };
 
-// 1. ปรับปรุง: สร้าง User ใน DB พร้อมกับอัปเดต Clerk Metadata พร้อมกัน
+// คง currentUser() ไว้เฉพาะหน้านี้ที่ต้องดึง emailAddresses ตอนสร้างโปรไฟล์ครั้งแรก
 export const createProfileAction = async (
   prevState: any,
   formData: FormData,
@@ -100,7 +111,6 @@ export const createPostAction = async (prevState: any, formData: FormData) => {
     const rawData = Object.fromEntries(formData);
     const validatePost = VatlidateWithZod(createPostSchema, rawData);
 
-    // ใช้ connect ผ่าน clerkId ตรงๆ ลดการ query หา dbUser.id ไปได้ 1 รอบเต็มๆ
     await db.post.create({
       data: {
         author: {
@@ -171,7 +181,6 @@ export const fetchPostAction = async (searchQuery = "") => {
   }
 };
 
-// 2. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const requestAction = async (
   prevState: { success?: boolean; message: string },
   formData: FormData,
@@ -258,7 +267,6 @@ export const requestAction = async (
   }
 };
 
-// 3. ปรับปรุง: อัปเดตสถานะคำขอและจำนวนสมาชิกใน Post พร้อมกันใน Transaction
 export const reviewJoinRequestAction = async (
   requestId: string,
   decision: "APPROVED" | "REJECTED",
@@ -360,7 +368,6 @@ export async function updateRequesstStatus(
   });
 }
 
-// 4. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const togglePostStatusAction = async (
   postId: string,
   currentStatus: "OPEN" | "CLOSED",
@@ -498,13 +505,14 @@ interface FetchFeedParams {
   onlyOpen?: boolean;
 }
 
+// ใช้ auth() แทน currentUser() เพื่อไม่ให้หน้าหลักต้องยิง API ไปที่ Clerk ทุกรอบ
 export const fetchFeedPostsAction = async (params?: FetchFeedParams) => {
   try {
-    const clerkUser = await currentUser();
+    const { userId } = await auth();
 
     let currentDbUserId: string | null = null;
-    if (clerkUser) {
-      const dbUser = await getCurrentDbUser(clerkUser.id);
+    if (userId) {
+      const dbUser = await getCurrentDbUser(userId);
       currentDbUserId = dbUser?.id ?? null;
     }
 
@@ -571,7 +579,6 @@ export const fetchIncomingRequestsAction = async () => {
   const clerkUser = await getAuthUser();
 
   try {
-    // Query ผ่าน relation author.clerkId โดยตรง ลดการ query หา dbUser ไป 1 รอบ
     const requests = await db.joinRequest.findMany({
       where: {
         post: {
@@ -605,7 +612,6 @@ export const fetchIncomingRequestsAction = async () => {
   }
 };
 
-// 5. เพิ่มเติม (แนะนำ): รวมข้อมูลหน้า Dashboard ด้วย Promise.all เพื่อดึงข้อมูลทั้งหมดในครั้งเดียว
 export const fetchDashboardOverviewAction = async (searchQuery = "") => {
   const [myPostsRes, myRequestsRes, incomingRequestsRes] = await Promise.all([
     fetchPostAction(searchQuery),
@@ -758,20 +764,20 @@ export const fetchPostByIdAction = async (postId: string) => {
   }
 };
 
+// ใช้ auth() แทน currentUser() เพื่อไม่ให้ Navbar/Notification หน่วงทุกครั้งที่เปลี่ยนหน้า
 export const fetchPendingRequestCountAction = async (): Promise<number> => {
-  const user = await currentUser();
-  if (!user) {
+  const { userId } = await auth();
+  if (!userId) {
     return 0;
   }
 
   try {
-    // นับผ่าน relation author.clerkId โดยตรง ลดการ query หา dbUser ไป 1 รอบ
     const count = await db.joinRequest.count({
       where: {
         status: "PENDING",
         post: {
           author: {
-            clerkId: user.id,
+            clerkId: userId,
           },
         },
       },
@@ -784,7 +790,6 @@ export const fetchPendingRequestCountAction = async (): Promise<number> => {
   }
 };
 
-// 6. ปรับปรุง: ดึงข้อมูล dbUser และ existing request พร้อมกัน
 export const dismissRejectedRequestAction = async (requestId: string) => {
   const clerkUser = await getAuthUser();
 
@@ -830,7 +835,6 @@ export const dismissRejectedRequestAction = async (requestId: string) => {
   }
 };
 
-// 7. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const deletePostAction = async (postId: string) => {
   const clerkUser = await getAuthUser();
 

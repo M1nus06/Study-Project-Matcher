@@ -11,10 +11,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { fetchFeedPostsAction } from "@/action/action";
+import { fetchFeedPostsAction, getCurrentDbUser } from "@/action/action";
 import { Badge } from "@/components/ui/badge";
-import RequestBtn from "@/components/dashboard/tab/RequestBtn";
 import RequestModalBtn from "@/components/dashboard/tab/RequestBtn";
+import { auth } from "@clerk/nextjs/server";
+import { redirect } from "next/navigation";
 
 export const instant = false;
 
@@ -23,6 +24,15 @@ type HomePageProps = {
 };
 
 export default async function Home({ searchParams }: HomePageProps) {
+  const {userId,sessionClaims} = await auth()
+  const claims = sessionClaims as {hasProfile:boolean} | null
+  if (userId && !claims?.hasProfile) {
+  const dbUser = await getCurrentDbUser(userId);
+  if (!dbUser) {
+    redirect("/profile/create");
+  }
+}
+
   const { search } = await searchParams;
   const { posts } = await fetchFeedPostsAction({ search });
   return (

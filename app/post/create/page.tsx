@@ -3,10 +3,8 @@ import SelectType from "@/components/dashboard/SelectType";
 import FormBtn from "@/components/form/FormBtn";
 import FormContainer from "@/components/form/FormContainer";
 import FormInput from "@/components/form/FormInput";
-import FormText, { FormText2 } from "@/components/form/FormText";
+import FormText from "@/components/form/FormText";
 import { createPostAction } from "@/action/action";
-import { currentUser } from "@clerk/nextjs/server";
-import { redirect } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
@@ -14,8 +12,6 @@ import { ArrowLeft } from "lucide-react";
 export const instant = false;
 
 export default async function CreatePost() {
-  const user = await currentUser();
-  if (!user?.privateMetadata.hasProfile) redirect("/");
   return (
     <main className="container py-6 flex flex-col ">
       <h1 className="text-2xl font-bold mb-6">Create New Post</h1>
