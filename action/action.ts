@@ -51,6 +51,7 @@ const matchesCaseInsensitive = (
   return false;
 };
 
+// 1. ปรับปรุง: สร้าง User ใน DB พร้อมกับอัปเดต Clerk Metadata พร้อมกัน
 export const createProfileAction = async (
   prevState: any,
   formData: FormData,
@@ -70,24 +71,23 @@ export const createProfileAction = async (
         : [];
 
     const validateField = VatlidateWithZod(profileSchema, rawData);
-
-    await db.user.create({
-      data: {
-        skills: skillsArray,
-        clerkId: user.id,
-        email: user.emailAddresses[0].emailAddress,
-        ...validateField,
-      },
-    });
-
     const client = await clerkClient();
-    await client.users.updateUserMetadata(user.id, {
-      privateMetadata: {
-        hasProfile: true,
-      },
-    });
 
-    // return { message: "Create Profile Success!!!" };
+    await Promise.all([
+      db.user.create({
+        data: {
+          skills: skillsArray,
+          clerkId: user.id,
+          email: user.emailAddresses[0].emailAddress,
+          ...validateField,
+        },
+      }),
+      client.users.updateUserMetadata(user.id, {
+        privateMetadata: {
+          hasProfile: true,
+        },
+      }),
+    ]);
   } catch (error) {
     return renderError(error);
   }
@@ -97,26 +97,18 @@ export const createProfileAction = async (
 export const createPostAction = async (prevState: any, formData: FormData) => {
   try {
     const user = await getAuthUser();
-    const dbUser = await db.user.findUnique({
-      where: {
-        clerkId: user.id,
-      },
-      select: {
-        id: true,
-      },
-    });
-
     const rawData = Object.fromEntries(formData);
     const validatePost = VatlidateWithZod(createPostSchema, rawData);
 
+    // ใช้ connect ผ่าน clerkId ตรงๆ ลดการ query หา dbUser.id ไปได้ 1 รอบเต็มๆ
     await db.post.create({
       data: {
-        authorId: dbUser?.id,
+        author: {
+          connect: { clerkId: user.id },
+        },
         ...validatePost,
       },
     });
-
-    // return { message: "Create Post Success!!!" };
   } catch (error) {
     return renderError(error);
   }
@@ -179,6 +171,7 @@ export const fetchPostAction = async (searchQuery = "") => {
   }
 };
 
+// 2. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const requestAction = async (
   prevState: { success?: boolean; message: string },
   formData: FormData,
@@ -196,22 +189,23 @@ export const requestAction = async (
       return { success: false, message: "กรุณากรอกข้อความก่อนส่งคำขอ" };
     }
 
-    const dbUser = await getCurrentDbUser(clerkUser.id);
+    const [dbUser, post] = await Promise.all([
+      getCurrentDbUser(clerkUser.id),
+      db.post.findUnique({
+        where: { id: postId },
+        select: {
+          id: true,
+          authorId: true,
+          status: true,
+          currentMembers: true,
+          maxMembers: true,
+        },
+      }),
+    ]);
+
     if (!dbUser) {
       return { success: false, message: "ไม่พบโปรไฟล์ผู้ใช้ในระบบ" };
     }
-
-    const post = await db.post.findUnique({
-      where: { id: postId },
-      select: {
-        id: true,
-        authorId: true,
-        status: true,
-        currentMembers: true,
-        maxMembers: true,
-      },
-    });
-
     if (!post) {
       return { success: false, message: "ไม่พบโพสต์นี้" };
     }
@@ -264,6 +258,7 @@ export const requestAction = async (
   }
 };
 
+// 3. ปรับปรุง: อัปเดตสถานะคำขอและจำนวนสมาชิกใน Post พร้อมกันใน Transaction
 export const reviewJoinRequestAction = async (
   requestId: string,
   decision: "APPROVED" | "REJECTED",
@@ -307,21 +302,23 @@ export const reviewJoinRequestAction = async (
           throw new Error("จำนวนสมาชิกเต็มแล้ว");
         }
 
-        await tx.joinRequest.update({
-          where: { id: requestId },
-          data: { status: "APPROVED" },
-        });
-
         const nextMembers = joinRequest.post.currentMembers + 1;
-        await tx.post.update({
-          where: { id: joinRequest.post.id },
-          data: {
-            currentMembers: { increment: 1 },
-            ...(nextMembers >= joinRequest.post.maxMembers
-              ? { status: "CLOSED" }
-              : {}),
-          },
-        });
+
+        await Promise.all([
+          tx.joinRequest.update({
+            where: { id: requestId },
+            data: { status: "APPROVED" },
+          }),
+          tx.post.update({
+            where: { id: joinRequest.post.id },
+            data: {
+              currentMembers: { increment: 1 },
+              ...(nextMembers >= joinRequest.post.maxMembers
+                ? { status: "CLOSED" }
+                : {}),
+            },
+          }),
+        ]);
       } else {
         await tx.joinRequest.update({
           where: { id: requestId },
@@ -363,6 +360,7 @@ export async function updateRequesstStatus(
   });
 }
 
+// 4. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const togglePostStatusAction = async (
   postId: string,
   currentStatus: "OPEN" | "CLOSED",
@@ -374,36 +372,31 @@ export const togglePostStatusAction = async (
       throw new Error("ไม่พบข้อมูลโพสต์");
     }
 
-    const dbUser = await db.user.findUnique({
-      where: { clerkId: clerkUser.id },
-      select: { id: true },
-    });
+    const [dbUser, post] = await Promise.all([
+      getCurrentDbUser(clerkUser.id),
+      db.post.findUnique({
+        where: { id: postId },
+        select: {
+          id: true,
+          authorId: true,
+          currentMembers: true,
+          maxMembers: true,
+        },
+      }),
+    ]);
 
     if (!dbUser) {
       throw new Error("ไม่พบโปรไฟล์ผู้ใช้ในระบบ");
     }
-
-    const post = await db.post.findUnique({
-      where: { id: postId },
-      select: {
-        id: true,
-        authorId: true,
-        currentMembers: true,
-        maxMembers: true,
-      },
-    });
-
     if (!post) {
       throw new Error("ไม่พบประกาศนี้");
     }
-
     if (post.authorId !== dbUser.id) {
       throw new Error("คุณไม่มีสิทธิ์เปลี่ยนสถานะโพสต์นี้");
     }
 
     const nextStatus = currentStatus === "OPEN" ? "CLOSED" : "OPEN";
 
-    // ป้องกันการเปิดรับสมัครซ้ำหากสมาชิกเต็มจำนวนสูงสุดแล้ว
     if (nextStatus === "OPEN" && post.currentMembers >= post.maxMembers) {
       throw new Error("จำนวนสมาชิกเต็มแล้ว ไม่สามารถเปิดรับเพิ่มได้");
     }
@@ -511,10 +504,7 @@ export const fetchFeedPostsAction = async (params?: FetchFeedParams) => {
 
     let currentDbUserId: string | null = null;
     if (clerkUser) {
-      const dbUser = await db.user.findUnique({
-        where: { clerkId: clerkUser.id },
-        select: { id: true },
-      });
+      const dbUser = await getCurrentDbUser(clerkUser.id);
       currentDbUserId = dbUser?.id ?? null;
     }
 
@@ -581,15 +571,13 @@ export const fetchIncomingRequestsAction = async () => {
   const clerkUser = await getAuthUser();
 
   try {
-    const dbUser = await getCurrentDbUser(clerkUser.id);
-    if (!dbUser) {
-      return { requests: [] };
-    }
-
+    // Query ผ่าน relation author.clerkId โดยตรง ลดการ query หา dbUser ไป 1 รอบ
     const requests = await db.joinRequest.findMany({
       where: {
         post: {
-          authorId: dbUser.id,
+          author: {
+            clerkId: clerkUser.id,
+          },
         },
       },
       include: {
@@ -615,6 +603,21 @@ export const fetchIncomingRequestsAction = async () => {
     console.error("fetchIncomingRequestsAction error:", error);
     return { requests: [] };
   }
+};
+
+// 5. เพิ่มเติม (แนะนำ): รวมข้อมูลหน้า Dashboard ด้วย Promise.all เพื่อดึงข้อมูลทั้งหมดในครั้งเดียว
+export const fetchDashboardOverviewAction = async (searchQuery = "") => {
+  const [myPostsRes, myRequestsRes, incomingRequestsRes] = await Promise.all([
+    fetchPostAction(searchQuery),
+    fetchMyRequestsAction(searchQuery),
+    fetchIncomingRequestsAction(),
+  ]);
+
+  return {
+    posts: myPostsRes.posts,
+    myRequests: myRequestsRes.requests,
+    incomingRequests: incomingRequestsRes.requests,
+  };
 };
 
 export const fetchApplicantProfileAction = async (userId: string) => {
@@ -721,11 +724,6 @@ export const updateProfileAction = async (
     revalidatePath("/profile");
     revalidatePath("/profile/edit");
     revalidatePath("/dashboard");
-
-    // return {
-    //   success: true,
-    //   message: "อัปเดตโปรไฟล์เรียบร้อยแล้ว",
-    // };
   } catch (error) {
     return {
       success: false,
@@ -767,16 +765,14 @@ export const fetchPendingRequestCountAction = async (): Promise<number> => {
   }
 
   try {
-    const dbUser = await getCurrentDbUser(user.id);
-    if (!dbUser) {
-      return 0;
-    }
-
+    // นับผ่าน relation author.clerkId โดยตรง ลดการ query หา dbUser ไป 1 รอบ
     const count = await db.joinRequest.count({
       where: {
         status: "PENDING",
         post: {
-          authorId: dbUser.id,
+          author: {
+            clerkId: user.id,
+          },
         },
       },
     });
@@ -788,20 +784,22 @@ export const fetchPendingRequestCountAction = async (): Promise<number> => {
   }
 };
 
+// 6. ปรับปรุง: ดึงข้อมูล dbUser และ existing request พร้อมกัน
 export const dismissRejectedRequestAction = async (requestId: string) => {
   const clerkUser = await getAuthUser();
 
   try {
-    const dbUser = await getCurrentDbUser(clerkUser.id);
+    const [dbUser, existing] = await Promise.all([
+      getCurrentDbUser(clerkUser.id),
+      db.joinRequest.findUnique({
+        where: { id: requestId },
+        select: { id: true, userId: true, status: true },
+      }),
+    ]);
+
     if (!dbUser) {
       throw new Error("ไม่พบโปรไฟล์ผู้ใช้ในระบบ");
     }
-
-    const existing = await db.joinRequest.findUnique({
-      where: { id: requestId },
-      select: { id: true, userId: true, status: true },
-    });
-
     if (!existing) {
       throw new Error("ไม่พบรายการคำขอนี้");
     }
@@ -832,20 +830,22 @@ export const dismissRejectedRequestAction = async (requestId: string) => {
   }
 };
 
+// 7. ปรับปรุง: ดึงข้อมูล dbUser และ post พร้อมกัน
 export const deletePostAction = async (postId: string) => {
   const clerkUser = await getAuthUser();
 
   try {
-    const dbUser = await getCurrentDbUser(clerkUser.id);
+    const [dbUser, post] = await Promise.all([
+      getCurrentDbUser(clerkUser.id),
+      db.post.findUnique({
+        where: { id: postId },
+        select: { id: true, authorId: true },
+      }),
+    ]);
+
     if (!dbUser) {
       throw new Error("ไม่พบโปรไฟล์ผู้ใช้ในระบบ");
     }
-
-    const post = await db.post.findUnique({
-      where: { id: postId },
-      select: { id: true, authorId: true },
-    });
-
     if (!post) {
       throw new Error("ไม่พบโพสต์นี้ในระบบ");
     }
@@ -857,9 +857,6 @@ export const deletePostAction = async (postId: string) => {
       await tx.joinRequest.deleteMany({
         where: { postId },
       });
-
-      // หากใน schema.prisma มี model Bookmark ที่ผูกกับ postId ให้เปิดใช้งานบรรทัดด้านล่างนี้
-      // await tx.bookmark.deleteMany({ where: { postId } });
 
       await tx.post.delete({
         where: { id: postId },
